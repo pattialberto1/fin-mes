@@ -66,11 +66,25 @@
     return ini.startsWith('<');
   }
 
+  function esTexto(buf) {
+    const b = new Uint8Array(buf.slice(0, 512));
+    if (b.length >= 2 && b[0] === 0x50 && b[1] === 0x4b) return false; // .xlsx (ZIP)
+    if (b.length >= 4 && b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return false; // .xls (OLE2)
+    for (let i = 0; i < b.length; i++) if (b[i] === 0) return false;
+    return true;
+  }
+
   // Tabla HTML -> matriz de textos
   function tablasHTML(texto) {
     const doc = new DOMParser().parseFromString(texto, 'text/html');
     return Array.from(doc.querySelectorAll('table')).map((t) =>
       Array.from(t.rows).map((r) => Array.from(r.cells).map((c) => limpiar(c.textContent))));
+  }
+
+  // CSV / texto delimitado -> matriz de textos sin alterar fechas dd/mm/aaaa ni montos con coma decimal
+  function tablaTexto(texto) {
+    const wb = XLSX.read(texto, { type: 'string', raw: true });
+    return wb.SheetNames.map((n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }));
   }
 
   // Excel real -> matriz (primera hoja)
@@ -179,15 +193,66 @@
     return { formato: 'Excel Fecha y hora', claveCuenta: 'formato:fecha-hora-monto', cuentaSugerida: 'BANCARIBE EMPRESA', movimientos };
   }
 
-  // Histórico de operaciones de BDV: es un registro de accesos, no un estado de cuenta.
+  // Histórico de operaciones de BDV (CSV/Excel): incluye accesos, registros de beneficiarios y transferencias.
+  // Se filtran solo las operaciones financieras satisfactorias (ej. TRF3BDV, TRFOBENL) y se ignoran accesos,
+  // registros de beneficiarios y transacciones rechazadas.
   function historicoBDV(m) {
-    if (filaEncabezado(m, 'identificacionempresa', 'tipotransaccion') < 0) return null;
+    const h = filaEncabezado(m, 'identificacionempresa', 'tipotransaccion');
+    if (h < 0) return null;
+    const enc = m[h].map(norm);
+    const exacto = (p) => enc.findIndex((c) => c === p);
+    const i = {
+      tipo: exacto('tipotransaccion'),
+      descTipo: exacto('desctipotransaccion'),
+      ref: exacto('numeroreferencia'),
+      monto: exacto('montotransaccion'),
+      estatus: exacto('estatus'),
+      deEstatus: exacto('deestatus'),
+      origen: exacto('instrumentoorigen'),
+      idBenef: exacto('identificacionbeneficiario'),
+      nomBenef: exacto('nombrebeneficiario'),
+      concepto: exacto('concepto'),
+      fechaHora: exacto('fechahora'),
+      accion: exacto('accion'),
+      fecha: exacto('fecha'),
+    };
+    const RE_NO_FIN = /^(LOGIN|LOGOUT|CONFFACTOR|REGBENEF|MODBENEF|ELIMBENEF|CAMBIOCLAVE|CONSULTA|SOLICITUD)/i;
+    const RE_ACCION_NO_FIN = /^(login|registro|consulta)$/i;
+    const movimientos = [];
+    let cuenta = '', ignoradas = 0;
+    for (const row of m.slice(h + 1)) {
+      const tipo = limpiar(row[i.tipo]);
+      const accion = i.accion >= 0 ? limpiar(row[i.accion]) : '';
+      if (!tipo || RE_NO_FIN.test(tipo) || RE_ACCION_NO_FIN.test(accion)) continue;
+      const est = i.estatus >= 0 ? limpiar(row[i.estatus]) : '';
+      const deEst = i.deEstatus >= 0 ? norm(row[i.deEstatus]) : '';
+      const ok = est === '1000' || (/satisfactori|exitos|aprob|procesad/.test(deEst) && !/no satisfactori|rechaz|fallid|error|anulad/.test(deEst));
+      if (!ok) { ignoradas++; continue; }
+      const monto = Math.abs(num(row[i.monto]));
+      if (!monto) continue;
+      const f = (i.fecha >= 0 && fecha(row[i.fecha])) || (i.fechaHora >= 0 && fecha(row[i.fechaHora])) || '';
+      if (!f) continue;
+      const orig = i.origen >= 0 ? limpiar(row[i.origen]) : '';
+      if (!cuenta && orig && !/^\*+$/.test(orig)) cuenta = orig;
+      const idB = i.idBenef >= 0 ? limpiar(row[i.idBenef]) : '';
+      const nomB = i.nomBenef >= 0 ? limpiar(row[i.nomBenef]) : '';
+      const conc = i.concepto >= 0 ? limpiar(row[i.concepto]) : '';
+      const partes = [tipo];
+      if (idB && !/^no indicado$/i.test(idB)) partes.push(idB);
+      if (nomB && !/^no indicado$/i.test(nomB)) partes.push(nomB);
+      const base = partes.join(' ');
+      const desc = conc && !/^no indicado$/i.test(conc) ? base + ' - ' + conc : (base || (i.descTipo >= 0 ? limpiar(row[i.descTipo]) : ''));
+      movimientos.push(mov(f, i.ref >= 0 ? row[i.ref] : '', desc, -monto, 0));
+    }
     return {
-      formato: 'Histórico de operaciones (BDV)',
-      claveCuenta: 'bdv:historico',
+      formato: 'BDV (Histórico de operaciones)',
+      claveCuenta: 'bdv:' + (cuenta || 'historico'),
       cuentaSugerida: 'VENEZUELA EMPRESA',
-      aviso: 'Este archivo es el "Histórico de operaciones" (inicios de sesión y operaciones hechas en línea), no el estado de cuenta. En BDV en línea descargue "Movimientos de la cuenta" o "Estado de cuenta".',
-      movimientos: [],
+      numeroCuenta: cuenta,
+      aviso: 'Histórico de operaciones BDV: se cargaron ' + movimientos.length + (movimientos.length === 1 ? ' operación exitosa' : ' operaciones exitosas') +
+        (ignoradas ? ' (' + ignoradas + (ignoradas === 1 ? ' rechazada ignorada' : ' rechazadas ignoradas') + ')' : '') +
+        '. Este reporte solo incluye egresos en línea y no trae saldo final (escriba el saldo en "Bancos y efectivo").',
+      movimientos,
     };
   }
 
@@ -233,14 +298,23 @@
     return { formato: 'Mercantil (cuenta corriente)', claveCuenta: 'mercantil:' + (cuenta || 'cc'), cuentaSugerida: 'MERCANTIL EMPRESA', numeroCuenta: cuenta ? '****' + cuenta : '', movimientos };
   }
 
-  // Bancaribe (Mi Conexión, Excel sin encabezados): 1.ª fila = número de cuenta; luego
+  // Bancaribe (Mi Conexión, Excel o CSV sin encabezados): 1.ª fila = número de cuenta; luego
   // Fecha | Referencia | Descripción | D/C | Monto | Diferido | Disponible | Real
   function bancaribeExcel(m) {
-    const filas = m.filter((r) => typeof r[0] === 'number' && r[0] > 30000 && r[0] < 80000 && /^[DC]$/.test(String(r[3]).trim()) && typeof r[4] === 'number');
+    const filas = m.filter((r) => {
+      if (r.length < 7) return false;
+      const f = typeof r[0] === 'number' ? (r[0] > 30000 && r[0] < 80000 ? fecha(r[0]) : '') : fecha(r[0]);
+      const dc = String(r[3] || '').trim().toUpperCase();
+      return Boolean(f) && (dc === 'D' || dc === 'C') && Math.abs(num(r[4])) > 0;
+    });
     if (filas.length < 1 || filas.length < (m.length - 2) / 2) return null;
-    const cuenta = String(typeof m[0][0] === 'number' ? BigInt(Math.round(m[0][0])).toString() : m[0][0]).replace(/\D/g, '');
-    const movimientos = filas.map((r) => mov(fecha(r[0]), r[1], r[2], String(r[3]).trim() === 'D' ? -r[4] : r[4], num(r[6])));
-    return { formato: 'Bancaribe (Excel)', claveCuenta: claveBancaribe(cuenta), cuentaSugerida: 'BANCARIBE EMPRESA', numeroCuenta: '', movimientos }; // el número viene redondeado: no se muestra
+    const esRedondeado = typeof m[0][0] === 'number';
+    const cuenta = String(esRedondeado ? BigInt(Math.round(m[0][0])).toString() : m[0][0]).replace(/\D/g, '');
+    const movimientos = filas.map((r) => {
+      const mto = Math.abs(num(r[4]));
+      return mov(fecha(r[0]), r[1], r[2], String(r[3]).trim().toUpperCase() === 'D' ? -mto : mto, num(r[6]));
+    });
+    return { formato: 'Bancaribe', claveCuenta: claveBancaribe(cuenta), cuentaSugerida: 'BANCARIBE EMPRESA', numeroCuenta: esRedondeado ? '' : cuenta, movimientos };
   }
   // El Excel de Bancaribe trae el número de cuenta redondeado (1.14017E+18): se identifica la cuenta por sus primeros 13 dígitos
   const claveBancaribe = (cuenta) => 'bancaribe:' + String(cuenta).replace(/^0+/, '').slice(0, 13);
@@ -319,16 +393,20 @@
       throw new Error('No se reconoció el formato del PDF. Por ahora se leen los PDF de Conexión Bancaribe.');
     }
     let tablas;
-    if (esHTML(buf)) {
+    const html = esHTML(buf);
+    const texto = !html && esTexto(buf);
+    if (html) {
       tablas = tablasHTML(decodificar(buf));
       // Banesco usa el nombre del archivo (RIF) para identificar la cuenta
       for (const t of tablas) { const r = banesco(t, nombre); if (r) return r; }
+    } else if (texto) {
+      tablas = tablaTexto(decodificar(buf));
     } else {
       tablas = tablaExcel(buf);
     }
     const r1 = probar(tablas, nombre);
     if (r1) return r1;
-    if (!esHTML(buf)) {
+    if (!html && !texto) {
       const r2 = probar(tablaExcel(buf, true), nombre);
       if (r2) return r2;
     }
