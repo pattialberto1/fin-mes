@@ -321,9 +321,98 @@
 
   const LECTORES_TABLA = [historicoBDV, bdv, bancamiga, egresoIngreso, fechaHoraMonto, mercantilMonto, bancaribeExcel];
 
+  // ---------- PDF de Banco de Venezuela (BDVenlínea empresas - Estado de cuenta) ----------
+  async function pdfBDV(doc) {
+    let cuenta = '', esBDV = false, xDesc = null, xFecha = null;
+    const movimientos = [];
+    for (let p = 1; p <= doc.numPages; p++) {
+      const pagina = await doc.getPage(p);
+      const items = (await pagina.getTextContent()).items
+        .filter((it) => it.str && it.str.trim())
+        .map((it) => ({ x: it.transform[4], y: it.transform[5], w: it.width || 0, s: it.str.trim() }));
+      const textoPag = items.map((i) => i.s).join(' ');
+      if (/bdvenl[ií]nea|banco de venezuela/i.test(textoPag)) esBDV = true;
+      if (!cuenta) {
+        const c1 = textoPag.match(/Cuenta:\s*([0-9*]{8,20})/i);
+        const c2 = textoPag.match(/\b0102(?:\*{2,}\d{2,6}|\d{16})\b/);
+        if (c1) cuenta = c1[1];
+        else if (c2) cuenta = c2[0];
+      }
+
+      // Localizar encabezados de la tabla: Referencia | Descripción | Fecha | Mov | Débito | Crédito | Saldo
+      let yHeader = Infinity;
+      const hFechas = items.filter((i) => norm(i.s) === 'fecha');
+      for (const hf of hFechas) {
+        const hd = items.find((i) => norm(i.s) === 'descripcion' && Math.abs(i.y - hf.y) <= 3);
+        const hm = items.find((i) => norm(i.s) === 'mov' && Math.abs(i.y - hf.y) <= 3);
+        if (hd && hm) {
+          xDesc = hd.x;
+          xFecha = hf.x;
+          yHeader = hf.y;
+          esBDV = true;
+          break;
+        }
+      }
+      if (!esBDV || xDesc === null || xFecha === null) continue;
+
+      // Agrupar filas por coordenada y (solo debajo del encabezado)
+      const cuerpo = items.filter((i) => i.y < yHeader - 4);
+      const lineas = new Map();
+      for (const it of cuerpo) {
+        const k = Math.round(it.y);
+        let clave = [...lineas.keys()].find((y) => Math.abs(y - k) <= 2);
+        if (clave === undefined) { clave = k; lineas.set(k, []); }
+        lineas.get(clave).push(it);
+      }
+
+      const anclas = [];
+      for (const [y, its] of lineas) {
+        its.sort((a, b) => a.x - b.x);
+        const fIt = its.find((i) => /^\d{2}\/\d{2}\/\d{4}$/.test(i.s) && i.x >= xFecha - 20);
+        if (!fIt) continue;
+        const mIt = its.find((i) => /^(SI|ND|NC)$/.test(i.s) && i.x > fIt.x);
+        if (!mIt) continue;
+        const nums = its.filter((i) => i.x > mIt.x && /^-?[\d.]+,\d{2}$/.test(i.s));
+        if (nums.length < 3) continue;
+        const refTxt = its.filter((i) => i.x < xDesc - 4 && /^\d{4,}$/.test(i.s)).map((i) => i.s).join('');
+        anclas.push({
+          y,
+          f: fecha(fIt.s),
+          movTipo: mIt.s,
+          referencia: refTxt,
+          debito: Math.abs(num(nums[0].s)),
+          credito: Math.abs(num(nums[1].s)),
+          saldo: num(nums[2].s),
+        });
+      }
+
+      // Ordenar anclas de arriba hacia abajo (y mayor a menor) y asociar descripciones multilínea
+      anclas.sort((a, b) => b.y - a.y);
+      for (let k = 0; k < anclas.length; k++) {
+        const a = anclas[k];
+        const yTop = a.y + 3;
+        const yBottom = k + 1 < anclas.length ? anclas[k + 1].y + 3 : a.y - 32;
+        const desc = cuerpo
+          .filter((i) => i.x >= xDesc - 6 && i.x < xFecha - 6 && i.y <= yTop && i.y > yBottom)
+          .filter((i) => !/^(Banco de Venezuela|Este Estado de cuenta|Pagina:)/i.test(i.s))
+          .sort((u, v) => (Math.abs(u.y - v.y) > 2 ? v.y - u.y : u.x - v.x))
+          .map((i) => i.s).join(' ');
+        if (a.movTipo === 'SI' || /^saldo (inicial|final)/i.test(desc)) continue;
+        movimientos.push(mov(a.f, a.referencia, desc, a.credito - a.debito, a.saldo));
+      }
+    }
+    if (!movimientos.length) return null;
+    return {
+      formato: 'PDF Banco de Venezuela',
+      claveCuenta: 'bdv:' + (cuenta || 'pdf'),
+      cuentaSugerida: 'VENEZUELA EMPRESA',
+      numeroCuenta: cuenta,
+      movimientos,
+    };
+  }
+
   // ---------- PDF de Bancaribe (Conexión Bancaribe) ----------
-  async function pdfBancaribe(buf) {
-    const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  async function pdfBancaribe(doc) {
     let cuenta = '', limiteTrans = null, textoTotal = '';
     const movimientos = [];
     for (let p = 1; p <= doc.numPages; p++) {
@@ -388,9 +477,12 @@
   async function leerArchivo(nombre, buf) {
     const ext = (nombre.split('.').pop() || '').toLowerCase();
     if (ext === 'pdf') {
-      const r = await pdfBancaribe(buf);
+      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+      const rBDV = await pdfBDV(doc);
+      if (rBDV) return rBDV;
+      const r = await pdfBancaribe(doc);
       if (r) return r;
-      throw new Error('No se reconoció el formato del PDF. Por ahora se leen los PDF de Conexión Bancaribe.');
+      throw new Error('No se reconoció el formato del PDF. Por ahora se leen los PDF de Banco de Venezuela y Conexión Bancaribe.');
     }
     let tablas;
     const html = esHTML(buf);
