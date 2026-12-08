@@ -56,6 +56,6 @@ El trabajo se guarda solo en el navegador de esa computadora. **Guardar respaldo
 | Bancaribe (otro formato Excel) | `Movimientos.xlsx` (Fecha y hora / Tipo de operación / Monto) | Se toma como Bancaribe Empresa |
 | Mercantil Empresa | `.xlsx` con columnas Egreso / Ingreso / Saldo | |
 | Mercantil Empresa (cuenta corriente) | `.xlsx` con columnas Tipo / Fecha / Referencia / Descripción / Monto Bs. | El saldo de cada movimiento se calcula desde el saldo final |
-| Banco de Venezuela | `.xlsx` de movimientos o `.csv` de Histórico de operaciones | En el Histórico de operaciones se cargan solo las transferencias/operaciones exitosas (sin saldo final) |
+| Banco de Venezuela | PDF "Estado de cuenta moneda nacional", `.xlsx` de movimientos o `.csv`/`.xlsx` de Histórico de operaciones | El PDF incluye todos los movimientos (Biopago, comisiones, transferencias) y el saldo final |
 
 Si un banco cambia su formato o se agrega otro, el lector está en `app/parsers.js`.
