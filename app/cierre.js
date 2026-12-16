@@ -150,10 +150,10 @@
       const t = totalDia(v), b = vb[f];
       const bTot = b ? b.pdv + b.pm + b.bio : 0;
       return `<tr data-dia="${f}"><td>${fmtFecha(f)}</td><td class="peq">${diaSemana(f)}</td>
-        ${COLS_VENTA.map(([k]) => `<td><input type="number" step="any" data-venta="${k}" value="${v[k] || ''}" style="width:95px"></td>`).join('')}
+        ${COLS_VENTA.map(([k]) => `<td><input type="number" step="any" data-venta="${k}" value="${v[k] ?? ''}" style="width:95px"></td>`).join('')}
         <td class="num"><b>${fmt(t)}</b></td>
-        <td><input type="number" step="any" data-venta="sistema" value="${v.sistema || ''}" style="width:95px"></td>
-        <td class="num" style="${v.sistema ? signo(t - n(v.sistema)) : ''}">${v.sistema ? fmt(t - n(v.sistema)) || '0,00' : ''}</td>
+        <td><input type="number" step="any" data-venta="sistema" value="${v.sistema != null ?? ''}" style="width:95px"></td>
+        <td class="num" style="${v.sistema != null ? signo(t - n(v.sistema)) : ''}">${v.sistema != null ? fmt(t - n(v.sistema)) || '0,00' : ''}</td>
         <td class="num peq" title="${b ? `Punto de venta ${fmt(b.pdv)} · Pago móvil ${fmt(b.pm)} · Biopago ${fmt(b.bio)}` : ''}">${fmt(bTot)}</td></tr>`;
     });
     $('#p-ventas').innerHTML = `
@@ -192,7 +192,7 @@
     for (const f of FM.diasDelMes()) {
       const b = vb[f]; if (!b) continue;
       const v = (e.ventas[f] = e.ventas[f] || {});
-      for (const c of ['pdv', 'pm', 'bio']) if (!n(v[c]) && b[c]) { v[c] = r2(b[c]); k++; }
+      for (const c of ['pdv', 'pm', 'bio']) if ((v[c] == null || v[c] === '') && b[c]) { v[c] = r2(b[c]); k++; }
     }
     FM.guardar(); FM.render();
     FM.toast(k ? `${k} casillas llenadas desde los bancos` : 'No había casillas vacías con datos de los bancos');
@@ -330,6 +330,7 @@
   }
 
   function render(activa) {
+    control();
     if (activa === 'ventas') renderVentas();
     if (activa === 'bancos') renderBancos();
     if (activa === 'inventario') renderInventario();
@@ -347,7 +348,8 @@
     if (t.dataset.venta) {
       const f = t.closest('tr').dataset.dia;
       e.ventas[f] = e.ventas[f] || {};
-      e.ventas[f][t.dataset.venta] = parseFloat(t.value) || 0;
+      if (t.value === '') delete e.ventas[f][t.dataset.venta];
+      else e.ventas[f][t.dataset.venta] = Number(t.value);
       listo();
     } else if (t.dataset.ajuste !== undefined) {
       const a = e.ajustesDivisas[+t.dataset.ajuste];
@@ -432,7 +434,35 @@
   const BS = '#,##0.00', TASA = '#,##0.0000', PCT = '0.0%';
   const q = (nombre) => "'" + nombre.replace(/'/g, "''") + "'";
 
+  function control() {
+    const e = E(), errores = [], faltan = new Set();
+    const valida = t => Number.isFinite(+t) && +t > 0;
+    const pendientes = e.movs.filter(m => !FM.categoria(m).cat).length;
+    if (pendientes) errores.push(pendientes + ' sin clasificar en Extractos');
+    for (const cat of ['fijo', 'extra', 'compra', 'socio']) {
+      for (const x of FM.items(cat)) if (x.bs && !valida(x.tasa)) faltan.add(x.fecha || 'fila sin fecha');
+    }
+    for (const x of FM.comisionesPorCuenta()) if (!valida(x.tasa)) faltan.add(x.fecha);
+    for (const m of e.movs) {
+      if (m.credito && FM.categoria(m).cat === 'ingreso' && !valida(FM.tasaDe(m.fecha))) faltan.add(m.fecha);
+    }
+    if (faltan.size) errores.push('Revisa Tasas BCV para ' + [...faltan].sort().join(', '));
+    if (!valida(tasaCierre())) errores.push('Falta la tasa de cierre en Bancos y efectivo');
+    const dias = FM.diasDelMes();
+    const diferencia = r2(dias.reduce((s, f) => s + totalDia(e.ventas[f]) - n(e.ventas[f]?.sistema), 0));
+    const panel = $('#control');
+    panel.style.background = errores.length ? '#fff0cf' : '#e4f1f7';
+    panel.style.color = '#18334a';
+    panel.textContent = (errores.length ? 'Cierre provisional · ' + errores.join(' · ') : 'Tasas y clasificación sin pendientes') +
+      ' · Ventas menos 7PoS $ ' + (fmt(diferencia) || '0,00') + ' · Días con 7PoS ' +
+      dias.filter(f => e.ventas[f]?.sistema != null).length + '/' + dias.length;
+    $('#exportar').disabled = !!errores.length;
+    $('#exportar').title = errores.join(' · ');
+    return !errores.length;
+  }
+
   function exportar() {
+    if (!control()) return FM.toast('Revisa los pendientes antes de descargar el cierre');
     const e = E(), c = calcular();
     const wb = XLSX.utils.book_new();
     const mes = (e.mes || '').toUpperCase();
@@ -617,6 +647,6 @@
     XLSX.writeFile(wb, 'CIERRE DE MES ' + (mes || 'MES') + '.xlsx');
   }
 
-  window.Cierre = { render, exportar, calcular, inventarioComoAnterior, saldoExtracto };
+  window.Cierre = { control, render, exportar, calcular, inventarioComoAnterior, saldoExtracto };
   FM.render();
 })();
