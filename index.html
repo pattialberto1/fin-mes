@@ -71,6 +71,9 @@
   .fila-flex { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   h2 { font-size: 16px; margin: 0 0 10px; }
   .sin-cuenta { color: var(--warn); font-weight: 600; }
+  header .btn:disabled { opacity: .6; cursor: not-allowed; }
+  #copias { border: 0; border-radius: 12px; max-width: 90vw; }
+  #versiones button { margin: 6px 0; }
   @media (max-width: 700px) { main { padding: 12px; } header { padding: 10px 12px; } }
 </style>
 </head>
@@ -85,7 +88,13 @@
     <button class="btn" id="nuevoMes">Empezar mes nuevo</button>
     <input type="file" id="archivoRespaldo" accept=".json" hidden>
   </div>
+  <button class="btn" id="historial">Historial local</button>
 </header>
+<div id="falloCopia" role="alert" style="background:#ffe2dc;color:#822;padding:10px" hidden></div>
+<div id="control" role="status" style="padding:10px 18px;font-size:14px;line-height:1.5"></div>
+<dialog id="copias"><form method="dialog"><button class="btn">Cerrar</button></form>
+<h3>Últimas 12 copias en este navegador</h3>
+<p>Guarda también un respaldo fuera del navegador.</p><div id="versiones"></div></dialog>
 <nav id="tabs">
   <button data-p="extractos" class="activo">Extractos bancarios <span class="badge" id="b-pend"></span></button>
   <button data-p="ventas">Ventas</button>
@@ -137,7 +146,7 @@
   <section class="pagina" id="p-tasas">
     <div class="panel">
       <h2>Tasa del dólar (BCV) por día</h2>
-      <p class="peq">Tipo de cambio de referencia oficial del BCV (Bs./US$, Venta), según la <b>Fecha Valor</b>. Se usa para calcular el MONTO en $ de los gastos y compras (Bolívares ÷ Tasa). Los fines de semana y feriados usan la tasa del último día hábil. Si hace falta, puede corregir un día a mano.</p>
+      <p class="peq">Tipo de cambio de referencia oficial del BCV (Bs./US$, Venta), según la <b>Fecha Valor</b>. Se usa para calcular el MONTO en $ de los gastos y compras (Bolívares ÷ Tasa). Los fines de semana se busca hasta el viernes anterior. Si falta una tasa, incluso en feriados, confirme el valor y escríbalo a mano.</p>
       <div class="fila-flex" style="margin-bottom:10px">
         <button class="btn primario" id="importarBCV">Importar Excel del BCV</button>
         <span class="peq">Para días nuevos: en bcv.org.ve → Estadísticas → Tipo de cambio de referencia, descargue el archivo del trimestre (ej. 2_1_2d26_smc.xls) y ábralo aquí.</span>
@@ -172,7 +181,8 @@
 <script src="reglas-base.js"></script>
 <script src="tasas-bcv.js"></script>
 <script src="datos-base.js"></script>
-<script src="app.js"></script>
-<script src="cierre.js"></script>
+<script src="historial.js?v=1"></script>
+<script src="app.js?v=4"></script>
+<script src="cierre.js?v=4"></script>
 </body>
 </html>

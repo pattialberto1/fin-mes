@@ -68,11 +68,28 @@
     E.reglasVersion = REGLAS_BASE.version;
     try { localStorage.setItem(CLAVE, JSON.stringify(E)); } catch (e) { /* sin almacenamiento */ }
   }
-  let guardarPend = null;
+  let guardarPend = null, ultimaCopia = 0;
+  function fallo() {
+    const alerta = $('#falloCopia');
+    alerta.hidden = false;
+    alerta.textContent = 'No se pudo guardar una copia local. Descarga un respaldo antes de continuar.';
+  }
+  function persistir() {
+    guardarPend = null;
+    try { localStorage.setItem(CLAVE, JSON.stringify(E)); } catch { fallo(); }
+    if (Date.now() - ultimaCopia >= 300000) {
+      ultimaCopia = Date.now();
+      Historial.guardar(E, 'Automática').catch(fallo);
+    }
+  }
   function guardar() {
     clearTimeout(guardarPend);
-    guardarPend = setTimeout(() => { try { localStorage.setItem(CLAVE, JSON.stringify(E)); } catch (e) { toast('No se pudo guardar en el navegador. Use "Guardar respaldo".'); } }, 150);
+    guardarPend = setTimeout(persistir, 150);
+    if (window.Cierre) Cierre.control();
   }
+  window.addEventListener('pagehide', () => {
+    if (guardarPend !== null) { clearTimeout(guardarPend); persistir(); }
+  });
 
   // ---------- utilidades ----------
   const $ = (s) => document.querySelector(s);
@@ -119,20 +136,29 @@
 
   // Tasas oficiales: las que trae la herramienta (tasas-bcv.js) + las importadas del Excel del BCV.
   function oficiales() { return Object.assign({}, window.TASAS_BCV || {}, E.tasasBCV || {}); }
-  // Tasa oficial del día; fines de semana y feriados usan la del último día hábil anterior.
-  function tasaOficial(fecha) {
-    const o = oficiales();
-    if (o[fecha]) return { tasa: o[fecha], fecha };
-    const prev = Object.keys(o).filter((f) => f < fecha).sort().pop();
-    return prev ? { tasa: o[prev], fecha: prev } : { tasa: 0, fecha: '' };
+  function buscarTasa(fecha, manuales, oficiales) {
+    if (fecha) {
+      const d = new Date(fecha + 'T12:00:00');
+      const limite = d.getDay() === 0 ? 2 : d.getDay() === 6 ? 1 : 0;
+      for (let i = 0; i <= limite; i++) {
+        const f = iso(d);
+        const t = Number(manuales?.[f] || oficiales?.[f] || window.TASAS_BCV?.[f]);
+        if (Number.isFinite(t) && t > 0) return { tasa: t, fecha: f };
+        d.setDate(d.getDate() - 1);
+      }
+    }
+    return { tasa: 0, fecha: '' };
   }
-  // Prioridad: tasa escrita a mano ese día > oficial del BCV > última escrita a mano
-  function tasaDe(fecha) {
-    if (E.tasas[fecha]) return E.tasas[fecha];
-    const of = tasaOficial(fecha).tasa;
-    if (of) return of;
-    const prev = Object.keys(E.tasas).filter((f) => f < fecha && E.tasas[f]).sort().pop();
-    return prev ? E.tasas[prev] : 0;
+  function tasaDe(fecha) { return buscarTasa(fecha, E.tasas, E.tasasBCV).tasa; }
+
+  const referencia = m => String(m.referencia || '').trim().toUpperCase().replace(/^0+/, '');
+  const sinSaldo = m => m.saldo == null || (m.sinSaldo ?? (+m.saldo === 0 && /^bdv:/.test(m.claveCuenta) && !/pdf$/i.test(m.archivo || '')));
+  function mismaOperacion(a, b) {
+    const ra = referencia(a), rb = referencia(b);
+    const sin = sinSaldo(a) || sinSaldo(b);
+    if (!sin && a.saldo !== b.saldo) return false;
+    if (ra && rb) return ra === rb;
+    return !sin || a.descripcion === b.descripcion;
   }
 
   // ---------- carga de archivos ----------
@@ -146,26 +172,38 @@
         const r = await Extractos.leerArchivo(file.name, buf);
         if (r.aviso) avisos.push(`<b>${esc(file.name)}:</b> ${esc(r.aviso)}`);
         if (!(r.claveCuenta in E.cuentasMap) && r.cuentaSugerida) E.cuentasMap[r.claveCuenta] = r.cuentaSugerida;
-        // Además del id, se compara por cuenta + fecha + monto + saldo: así no se duplican los movimientos
-        // si se carga la misma cuenta en dos formatos (ej. el PDF y el Excel de Bancaribe).
+        // Emparejar una sola vez cada fila anterior, incluso entre formatos.
         const cuentaNueva = E.cuentasMap[r.claveCuenta] || r.claveCuenta;
-        const huellas = {};
+        const grupos = new Map();
+        const clave = m => [m.fecha, m.debito, m.credito].join('|');
         for (const m of E.movs) {
           if ((E.cuentasMap[m.claveCuenta] || m.claveCuenta) !== cuentaNueva) continue;
-          const k = [m.fecha, m.debito, m.credito, m.saldo].join('|');
-          huellas[k] = (huellas[k] || 0) + 1;
+          if (m.claveCuenta !== r.claveCuenta && /:\d{10,}$/.test(m.claveCuenta) && /:\d{10,}$/.test(r.claveCuenta)) continue;
+          if (!grupos.has(clave(m))) grupos.set(clave(m), []);
+          grupos.get(clave(m)).push(m);
         }
-        const vistos = {}, vistosH = {};
+        const vistos = new Map();
         let n = 0;
-        for (const m of r.movimientos) {
+        for (const fila of r.movimientos) {
+          const m = { ...fila, claveCuenta: r.claveCuenta, archivo: file.name };
+          if (r.formato) m.sinSaldo = r.formato === 'BDV (Histórico de operaciones)';
           const base = [r.claveCuenta, m.fecha, m.referencia, m.debito, m.credito, m.saldo, m.descripcion].join('|');
-          vistos[base] = (vistos[base] || 0) + 1;
-          const id = base + '|' + vistos[base];
-          const h = [m.fecha, m.debito, m.credito, m.saldo].join('|');
-          vistosH[h] = (vistosH[h] || 0) + 1;
-          if (existentes.has(id) || vistosH[h] <= (huellas[h] || 0)) { repetidos++; continue; }
+          vistos.set(base, (vistos.get(base) || 0) + 1);
+          const id = base + '|' + vistos.get(base);
+          const grupo = grupos.get(clave(m)) || [];
+          let i = grupo.findIndex(x => x.id === id);
+          if (i < 0) i = grupo.findIndex(x => mismaOperacion(x, m));
+          if (i >= 0) {
+            const [previo] = grupo.splice(i, 1);
+            if (sinSaldo(previo) && !sinSaldo(m)) {
+              Object.assign(previo, m, { id: previo.id, sinSaldo: false });
+            }
+            repetidos++;
+            continue;
+          }
+          if (existentes.has(id)) { repetidos++; continue; }
           existentes.add(id);
-          E.movs.push(Object.assign({ id, claveCuenta: r.claveCuenta, archivo: file.name }, m));
+          E.movs.push({ ...m, id });
           n++;
         }
         nuevos += n;
@@ -431,11 +469,11 @@
     let fin = ultimo > hoy ? ultimo : hoy;
     const finMes = iso(new Date(+base.slice(0, 4), +base.slice(5, 7), 0));
     if (fin > finMes && ultimo <= finMes) fin = finMes;
-    const fechas = new Set(E.movs.map((m) => m.fecha).concat(Object.keys(E.tasas)));
+    const fechas = new Set(diasDelMes().concat(E.movs.map(m => m.fecha), Object.keys(E.tasas)));
     for (let d = new Date(+base.slice(0, 4), +base.slice(5, 7) - 1, 1); iso(d) <= fin; d.setDate(d.getDate() + 1)) fechas.add(iso(d));
     const o = oficiales();
     $('#tablaTasas').innerHTML = '<tr><th>Fecha</th><th>Día</th><th class="num">Oficial BCV</th><th>Corregir a mano</th><th class="num">Se usa</th></tr>' + [...fechas].sort().map((f) => {
-      const of = tasaOficial(f);
+      const of = buscarTasa(f, null, o);
       const dia = DIAS[new Date(+f.slice(0, 4), +f.slice(5, 7) - 1, +f.slice(8, 10)).getDay()];
       const nota = o[f] ? '' : of.tasa ? `<span class="peq"> (del ${fmtFecha(of.fecha)})</span>` : '';
       return `<tr><td>${fmtFecha(f)}</td><td class="peq">${dia}</td><td class="num">${of.tasa ? of.tasa.toLocaleString('es-VE', { minimumFractionDigits: 4 }) + nota : '<span class="sin-cuenta">falta</span>'}</td>
@@ -559,7 +597,9 @@
       guardar();
       if (numerico || campo === 'fecha' || campo === 'socio' || campo === 'producto') render();
     } else if (t.matches('input[data-tasa]')) {
-      E.tasas[t.dataset.tasa] = parseFloat(t.value) || 0; guardar(); renderTasas();
+      if (t.value === '') delete E.tasas[t.dataset.tasa];
+      else E.tasas[t.dataset.tasa] = Number(t.value);
+      guardar(); renderTasas();
     }
   });
 
@@ -622,18 +662,52 @@
     a.download = 'respaldo fin de mes ' + (E.mes || '') + '.json'; a.click();
   });
   $('#restaurar').addEventListener('click', () => $('#archivoRespaldo').click());
-  $('#archivoRespaldo').addEventListener('change', async (e) => {
+  async function restaurar(d) {
+    const objeto = x => x && typeof x === 'object' && !Array.isArray(x);
+    if (!objeto(d) || !['clasif', 'cuentasMap', 'tasas'].every(k => objeto(d[k])) ||
+        !['ventas', 'bancosManual', 'manuales', 'reparto'].every(k => d[k] === undefined || objeto(d[k])) ||
+        !['fijo', 'extra', 'compra', 'socio'].every(k => Array.isArray(d.manuales?.[k] ?? [])) ||
+        !Array.isArray(d?.movs) || d.movs.some(m => !m?.id || typeof m.descripcion !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(m.fecha)) ||
+        !Array.isArray(d.archivos)) throw Error();
+    if (!confirm('¿Reemplazar los datos actuales por ' + (d.mes || 'este respaldo') + ' (' + d.movs.length + ' movimientos)? Se guardará una copia local previa.')) return;
+    try { await Historial.guardar(E, 'Antes de restaurar'); } catch { fallo(); return; }
+    const anterior = E;
     try {
-      const d = JSON.parse(await e.target.files[0].text());
-      if (!d.movs) throw new Error();
-      E = Object.assign(nuevoEstado(), d);
+      E = Object.assign(nuevoEstado(), structuredClone(d));
       completarEstado();
-      guardar(); render(); toast('Respaldo cargado');
-    } catch (err) { toast('Ese archivo no es un respaldo válido'); }
+      render();
+      localStorage.setItem(CLAVE, JSON.stringify(E));
+      guardar(); toast('Respaldo cargado');
+    } catch (error) {
+      E = anterior; render(); throw error;
+    }
+  }
+  $('#archivoRespaldo').addEventListener('change', async e => {
+    try { await restaurar(JSON.parse(await e.target.files[0].text())); }
+    catch { toast('No se pudo restaurar. Revisa el archivo y el espacio disponible.'); }
     e.target.value = '';
   });
-  $('#nuevoMes').addEventListener('click', () => {
+  $('#historial').onclick = async () => {
+    try {
+      const lista = await Historial.listar();
+      const panel = $('#versiones');
+      panel.textContent = lista.length ? '' : 'Todavía no hay copias.';
+      for (const v of lista.reverse()) {
+        const b = document.createElement('button');
+        b.className = 'btn'; b.style.display = 'block';
+        b.textContent = new Date(v.fecha).toLocaleString() + ' · ' + v.motivo + ' · ' + v.datos.mes + ' · Restaurar';
+        b.onclick = async () => {
+          $('#copias').close();
+          try { await restaurar(v.datos); } catch { toast('No se pudo restaurar la copia'); }
+        };
+        panel.append(b);
+      }
+      $('#copias').showModal();
+    } catch { fallo(); }
+  };
+  $('#nuevoMes').addEventListener('click', async () => {
     if (!confirm('Se borrarán los movimientos, ventas, gastos, anticipos y cantidades del inventario de este mes.\nSe conservan: reglas, cuentas, socios, productos y precios del inventario, y el inventario de este mes pasa a ser el "mes anterior".\n\n¿Ya descargó el Excel o guardó un respaldo?')) return;
+    try { await Historial.guardar(E, 'Antes del mes nuevo'); } catch { fallo(); return; }
     if (window.Cierre) E.invAnterior = Cierre.inventarioComoAnterior();
     for (const p of E.inventario || []) { p.bultos = 0; p.unidades = 0; }
     const d = nuevoEstado();
