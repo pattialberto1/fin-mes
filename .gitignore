@@ -4,3 +4,4 @@
 # no subir extractos bancarios
 extractos/
 *.pdf
+!app/bcv.json

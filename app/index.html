@@ -146,6 +146,8 @@
   <section class="pagina" id="p-tasas">
     <div class="panel">
       <h2>Tasa del dólar (BCV) por día</h2>
+      <p id="estadoBCV" role="status">Consultando tasas del BCV…</p>
+      <button class="btn" id="buscarBCV">Buscar tasas nuevas</button>
       <p class="peq">Tipo de cambio de referencia oficial del BCV (Bs./US$, Venta), según la <b>Fecha Valor</b>. Se usa para calcular el MONTO en $ de los gastos y compras (Bolívares ÷ Tasa). Los fines de semana se busca hasta el viernes anterior. Si falta una tasa, incluso en feriados, confirme el valor y escríbalo a mano.</p>
       <div class="fila-flex" style="margin-bottom:10px">
         <button class="btn primario" id="importarBCV">Importar Excel del BCV</button>
@@ -179,10 +181,10 @@
 <script src="lib/pdf.min.js"></script>
 <script src="parsers.js?v=3"></script>
 <script src="reglas-base.js"></script>
-<script src="tasas-bcv.js"></script>
+<script src="tasas-bcv.js?v=5"></script>
 <script src="datos-base.js"></script>
 <script src="historial.js?v=1"></script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
 <script src="cierre.js?v=4"></script>
 </body>
 </html>

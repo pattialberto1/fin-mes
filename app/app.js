@@ -721,5 +721,35 @@
     get E() { return E; }, guardar, render, toast, esc, fmt, fmtFecha, opciones, r2, CUENTAS, HOJA, NOMBRE_CAT,
     categoria, cuentaDe, tasaDe, items, totales, comisionesPorCuenta, mesTrabajo, diasDelMes, iso, nuevoId,
   };
+  async function sincronizarBCV() {
+    const boton = $('#buscarBCV'), mensaje = $('#estadoBCV');
+    if (boton.disabled) return;
+    boton.disabled = true;
+    const url = 'https://raw.githubusercontent.com/pattialberto1/fin-mes/claude/keen-carson-jhoclk/app/bcv.json';
+    let resultado;
+    try {
+      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw Error();
+      const datos = Object.entries(await res.json());
+      if (!datos.length || datos.some(([f,t]) => !/^\d{4}-\d{2}-\d{2}$/.test(f) || !Number.isFinite(t) || t <= 1)) throw Error();
+      const nuevas = datos.filter(([f]) => !window.TASAS_BCV[f] && !E.tasasBCV?.[f]);
+      if (nuevas.length) {
+        E.tasasBCV = { ...E.tasasBCV, ...Object.fromEntries(nuevas) };
+        Object.assign(window.TASAS_BCV, Object.fromEntries(nuevas));
+        guardar();
+        if (!document.activeElement.matches('input,textarea,select')) render();
+      }
+      resultado = nuevas.length ? nuevas.length + ' tasas añadidas.' : 'Sin nuevas fechas publicadas.';
+    } catch {
+      resultado = 'No se pudo consultar la actualización. Se mantienen las tasas guardadas.';
+    } finally {
+      const ultima = Object.keys(oficiales()).sort().pop();
+      mensaje.textContent = resultado + ' Última fecha disponible ' + fmtFecha(ultima) + '. Las correcciones manuales tienen prioridad.';
+      boton.disabled = false;
+    }
+  }
+  $('#buscarBCV').onclick = sincronizarBCV;
+  sincronizarBCV();
+  setInterval(sincronizarBCV, 3600000);
   render();
 })();
