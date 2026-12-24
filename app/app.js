@@ -161,6 +161,104 @@
     return !sin || a.descripcion === b.descripcion;
   }
 
+  // Un archivo Banesco renombrado no identifica por sí solo otra cuenta.
+  const firma = m => JSON.stringify([m.fecha, m.debito, m.credito, m.saldo, referencia(m), m.descripcion.trim().toUpperCase()]);
+  const esBanesco = a => a.formato === 'Banesco';
+  const identidad = k => /^banesco:([JVEGP])-?0*(\d{6,})$/i.test(k) ? k.toUpperCase().replace(/-/, '') : '';
+  function reconocerCorte(r) {
+    if (!esBanesco(r)) return;
+    const actual = E.cuentasMap[r.claveCuenta] || r.cuentaSugerida;
+    const firmas = new Set(r.movimientos.filter(m => referencia(m) && m.saldo != null).map(firma));
+    const candidatos = E.archivos.filter(a => {
+      if (!esBanesco(a)) return false;
+      const c = E.cuentasMap[a.claveCuenta];
+      if (actual && c && actual !== c) return false;
+      if (identidad(a.claveCuenta) && identidad(r.claveCuenta) && identidad(a.claveCuenta) !== identidad(r.claveCuenta)) return false;
+      const comunes = new Set();
+      for (const m of E.movs) if (m.claveCuenta === a.claveCuenta && firmas.has(firma(m))) comunes.add(firma(m));
+      return comunes.size >= 2;
+    });
+    const identificadores = new Set(candidatos.map(a => identidad(a.claveCuenta)).filter(Boolean));
+    if (identificadores.size > 1) throw Error('Coincidencias en varias cuentas Banesco. Revise el titular antes de importar.');
+    const cuentas = new Set(candidatos.map(a => E.cuentasMap[a.claveCuenta] || a.claveCuenta));
+    if (cuentas.size > 1) throw Error('Hay coincidencias en varias cuentas. Revise la asignación de los cortes anteriores.');
+    if (cuentas.size === 1 && !E.archivos.some(a => a.claveCuenta === r.claveCuenta)) {
+      r.claveCuenta = candidatos[0].claveCuenta;
+    }
+  }
+
+  function planCortes(cuenta) {
+    const archivos = E.archivos.filter(a => esBanesco(a) && E.cuentasMap[a.claveCuenta] === cuenta);
+    if (archivos.length < 2) return null;
+    const grupos = archivos.map(a => ({ a, filas: E.movs.filter(m => m.claveCuenta === a.claveCuenta) }));
+    const destino = grupos.slice().sort((a,b) => b.filas.length - a.filas.length)[0].a;
+    const indice = new Map(), quitar = new Set(), datos = new Map(), ids = new Set();
+    let conflicto = new Set(archivos.map(a => identidad(a.claveCuenta)).filter(Boolean)).size > 1;
+    for (const {filas} of grupos) {
+      const contador = new Map();
+      for (const m of filas) {
+        ids.add(m.id);
+        const k = firma(m), pos = contador.get(k) || 0;
+        contador.set(k, pos + 1);
+        if (!indice.has(k)) indice.set(k, []);
+        const copias = indice.get(k);
+        if (!copias[pos]) { copias.push(m); continue; }
+        const original = copias[pos];
+        const cl = { ...(datos.get(original.id) || E.clasif[original.id]) };
+        for (const [campo,valor] of Object.entries(E.clasif[m.id] || {})) {
+          if (valor == null || valor === '') continue;
+          if (cl[campo] != null && cl[campo] !== '' && cl[campo] !== valor) conflicto = true;
+          else cl[campo] = valor;
+        }
+        datos.set(original.id, cl);
+        quitar.add(m.id);
+      }
+    }
+    return { archivos, destino, quitar, datos, ids, conflicto };
+  }
+
+  function mostrarCortes() {
+    const panel = $('#cortes');
+    panel.replaceChildren();
+    for (const cuenta of ['BANESCO EMPRESA','BANESCO PERSONAL']) {
+      const plan = planCortes(cuenta);
+      if (!plan) continue;
+      const caja = document.createElement('div');
+      caja.className = 'aviso';
+      caja.textContent = cuenta + ' · ' + plan.archivos.length + ' cortes · ' + plan.quitar.size +
+        ' coincidencias exactas · ' + (plan.ids.size - plan.quitar.size) + ' movimientos al consolidar. ';
+      if (plan.conflicto) caja.append('Revise las identificaciones o clasificaciones incompatibles antes de unir.');
+      else {
+        const b = document.createElement('button');
+        b.className = 'btn primario'; b.textContent = 'Consolidar cortes';
+        b.onclick = () => consolidar(cuenta);
+        caja.append(b);
+      }
+      panel.append(caja);
+    }
+  }
+
+  async function consolidar(cuenta) {
+    const p = planCortes(cuenta);
+    if (!p || p.conflicto) return;
+    if (!confirm(cuenta + '\n' + p.archivos.map(a => a.nombre).join('\n') +
+      '\n¿Son de la misma cuenta bancaria? Se guardará una copia y se unirán los cortes. Se conservarán las clasificaciones y se quitarán ' +
+      p.quitar.size + ' repeticiones exactas.')) return;
+    const antes = JSON.stringify(E);
+    try { await Historial.guardar(E, 'Antes de consolidar ' + cuenta); }
+    catch { fallo(); return; }
+    if (JSON.stringify(E) !== antes) return toast('Los datos cambiaron. Revise los cortes de nuevo.');
+    E.movs = E.movs.filter(m => !p.quitar.has(m.id)).sort((a,b) => a.fecha.localeCompare(b.fecha));
+    for (const m of E.movs) if (p.ids.has(m.id)) m.claveCuenta = p.destino.claveCuenta;
+    for (const [id,cl] of p.datos) E.clasif[id] = cl;
+    for (const id of p.quitar) delete E.clasif[id];
+    E.archivos = E.archivos.filter(a => !p.archivos.includes(a) || a === p.destino);
+    cacheComis.n = -1;
+    $('#fCuenta').value = '';
+    $('#avisos').textContent = cuenta + ' · ' + p.quitar.size + ' repeticiones eliminadas. Se guardó una copia en Historial local.';
+    guardar(); render();
+  }
+
   // ---------- carga de archivos ----------
   async function cargar(files) {
     const avisos = [];
@@ -170,6 +268,8 @@
       try {
         const buf = await file.arrayBuffer();
         const r = await Extractos.leerArchivo(file.name, buf);
+        reconocerCorte(r);
+        const inicial = repetidos;
         if (r.aviso) avisos.push(`<b>${esc(file.name)}:</b> ${esc(r.aviso)}`);
         if (!(r.claveCuenta in E.cuentasMap) && r.cuentaSugerida) E.cuentasMap[r.claveCuenta] = r.cuentaSugerida;
         // Emparejar una sola vez cada fila anterior, incluso entre formatos.
@@ -177,6 +277,7 @@
         const grupos = new Map();
         const clave = m => [m.fecha, m.debito, m.credito].join('|');
         for (const m of E.movs) {
+          if (esBanesco(r) && m.claveCuenta !== r.claveCuenta && identidad(m.claveCuenta) && identidad(r.claveCuenta)) continue;
           if ((E.cuentasMap[m.claveCuenta] || m.claveCuenta) !== cuentaNueva) continue;
           if (m.claveCuenta !== r.claveCuenta && /:\d{10,}$/.test(m.claveCuenta) && /:\d{10,}$/.test(r.claveCuenta)) continue;
           if (!grupos.has(clave(m))) grupos.set(clave(m), []);
@@ -208,6 +309,8 @@
         }
         nuevos += n;
         const prev = E.archivos.find((a) => a.claveCuenta === r.claveCuenta);
+        avisos.push(esc(file.name) + ' · ' + n + ' nuevos · ' + (repetidos - inicial) + ' ya registrados');
+        if (prev && !n) continue;
         if (prev) { prev.nombre = file.name; prev.formato = r.formato; prev.numeroCuenta = r.numeroCuenta || prev.numeroCuenta; }
         else E.archivos.push({ claveCuenta: r.claveCuenta, nombre: file.name, formato: r.formato, numeroCuenta: r.numeroCuenta || '' });
       } catch (err) {
@@ -230,6 +333,7 @@
 
   // ---------- render: cuentas ----------
   function renderCuentas() {
+    mostrarCortes();
     if (!E.archivos.length) { $('#tablaCuentas').innerHTML = ''; return; }
     const filas = E.archivos.map((a) => {
       const ms = E.movs.filter((m) => m.claveCuenta === a.claveCuenta);
@@ -238,7 +342,7 @@
       const sel = E.cuentasMap[a.claveCuenta] || '';
       return `<tr>
         <td><select data-clave="${esc(a.claveCuenta)}" class="selCuenta ${sel ? '' : 'clasif vacio'}">${opciones([['', '¿Qué cuenta es?']].concat(CUENTAS.map((c) => [c, c])), sel)}</select></td>
-        <td class="peq">${esc(a.nombre)}<br>${esc(a.formato)}${a.numeroCuenta ? ' · ' + esc(a.numeroCuenta) : ''}</td>
+        <td class="peq">${ms.length ? '<b>' + fmtFecha(ms[0].fecha) + ' – ' + fmtFecha(ms.at(-1).fecha) + '</b><br>' : ''}${esc(a.nombre)}<br>${esc(a.formato)}${a.numeroCuenta ? ' · ' + esc(a.numeroCuenta) : ''}</td>
         <td class="num">${ms.length} mov.</td>
         <td class="num" style="color:var(--red)">${eg ? '−' + fmt(eg) : ''}</td>
         <td class="num" style="color:var(--ok)">${ig ? '+' + fmt(ig) : ''}</td>
