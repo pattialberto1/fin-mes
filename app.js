@@ -139,6 +139,13 @@
   function buscarTasa(fecha, manuales, oficiales) {
     if (fecha) {
       const d = new Date(fecha + 'T12:00:00');
+      // El Excel del BCV pasa del 23 al 28 de diciembre de 2026.
+      // Mantener la fecha de origen sin crear publicaciones oficiales ficticias.
+      if (fecha >= '2026-12-24' && fecha <= '2026-12-27') {
+        const propia = Number(manuales?.[fecha] || oficiales?.[fecha] || window.TASAS_BCV?.[fecha]);
+        if (Number.isFinite(propia) && propia > 0) return { tasa: propia, fecha };
+        return buscarTasa('2026-12-23', null, oficiales);
+      }
       const limite = d.getDay() === 0 ? 2 : d.getDay() === 6 ? 1 : 0;
       for (let i = 0; i <= limite; i++) {
         const f = iso(d);
