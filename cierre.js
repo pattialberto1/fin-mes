@@ -149,27 +149,34 @@
     if (!a || a.base !== r2(totalDia(v)) || a.facturado !== v.sistema) return null;
     return a;
   }
-  function ajustesConfirmados(dias, e) {
-    return r2(dias.reduce((s, f) => {
+  function conciliar(dias, e) {
+    let ajustes = 0, presuntos = 0, sobrantes = 0;
+    for (const f of dias) {
       const a = revisionDia(e.ventas[f]);
-      return s + (a && !a.pendiente ? n(a.ajuste) : 0);
-    }, 0));
+      if (!a) continue;
+      if (a.pendiente) presuntos += n(a.ajuste);
+      else ajustes += n(a.ajuste);
+      sobrantes += n(a.sobrante);
+    }
+    return { ajustes: r2(ajustes), sobrantes: r2(sobrantes), presuntos: r2(presuntos) };
   }
 
   function renderVentas() {
     const e = E(), c = calcular(), vb = ventasBanco();
-    const ajustes = ajustesConfirmados(c.dias, e);
+    const { ajustes, sobrantes, presuntos } = conciliar(c.dias, e);
     const filas = c.dias.map((f) => {
       const v = e.ventas[f] || {};
       const t = totalDia(v), b = vb[f];
       const a = revisionDia(v);
       const bruto = r2(t - n(v.sistema));
-      const saldo = r2(bruto + n(a?.ajuste));
+      const saldo = r2(bruto + n(a?.ajuste) + n(a?.sobrante));
       const detalle = a ? `<tr><td colspan="11" style="white-space:normal;background:#f4f7fb;padding:8px 12px">
         <b>${esc(a.estado)} · Caja vs. cajeros $ ${fmt(n(a.saldo)) || '0,00'}</b>
         · Cajeros 7PoS $ ${fmt(n(a.cajeros))}
         ${a.ajuste ? ` · Sin ajustar vs. factura $ ${fmt(bruto)} · Ajuste ${a.pendiente ? 'presunto' : 'confirmado'} $ ${fmt(n(a.ajuste))}` : ''}
-        <br>${esc(a.nota)}</td></tr>` : v.revision ? '<tr><td colspan="11">Importes modificados. Revisar conciliación.</td></tr>' : '';
+        ${a.sobrante ? `<br><b>Sobrante bancario +$ ${fmt(n(a.sobrante))}</b> · Ref. ${esc(a.referencia)} · Incluido una vez en el neto, fuera de ventas` : ''}
+        ${a.pendiente ? ` · Sin compensación presunta $ ${fmt(r2(saldo - n(a.ajuste))) || '0,00'}` : ''}
+        <br>Nota del cierre revisado · ${esc(a.nota)}</td></tr>` : v.revision ? '<tr><td colspan="11">Importes modificados. Revisar conciliación.</td></tr>' : '';
       const bTot = b ? b.pdv + b.pm + b.bio : 0;
       return `<tr data-dia="${f}"><td>${fmtFecha(f)}</td><td class="peq">${diaSemana(f)}</td>
         ${COLS_VENTA.map(([k]) => `<td><input type="number" step="any" data-venta="${k}" value="${v[k] ?? ''}" style="width:95px"></td>`).join('')}
@@ -184,6 +191,9 @@
         <div>Total sistema $<b>${fmt(c.sistema) || '0,00'}</b></div>
         <div>Sin ajustes vs. factura<b>${fmt(c.ventas - c.sistema) || '0,00'}</b></div>
         ${ajustes ? `<div>Ajustes confirmados $<b>${fmt(ajustes)}</b></div><div>Saldo confirmado vs. factura $<b>${fmt(r2(c.ventas - c.sistema + ajustes)) || '0,00'}</b></div>` : ''}
+        ${sobrantes || presuntos ? `<div>Sobrantes bancarios $<b>${fmt(sobrantes) || '0,00'}</b></div>
+        <div>Neto sin presuntos $<b>${fmt(r2(c.ventas - c.sistema + ajustes + sobrantes)) || '0,00'}</b></div>
+        ${presuntos ? `<div>Neto provisional $<b>${fmt(r2(c.ventas - c.sistema + ajustes + sobrantes + presuntos)) || '0,00'}</b></div>` : ''}` : ''}
         ${COLS_VENTA.map(([k, t]) => `<div>${t}<b>${fmt(c.ventasCol[k]) || '0,00'}</b></div>`).join('')}
       </div>
       <div class="fila-flex" style="margin-bottom:10px">
@@ -191,7 +201,7 @@
         <span class="peq">Montos en <b>dólares</b>. El botón llena Punto de venta, Pago móvil y Biopago con lo que entró a los bancos ese día (Bs ÷ tasa del día), solo en las casillas vacías. Ojo: el banco abona el punto de venta al día siguiente. La columna "Según bancos" es de referencia.</span>
       </div>
       <div class="tabla-wrap"><table>
-        <tr><th>Fecha</th><th>Día</th>${COLS_VENTA.map(([, t]) => `<th>${t}</th>`).join('')}<th class="num">Total ventas</th><th>Total sistema</th><th class="num">Saldo vs. factura</th><th class="num">Según bancos</th></tr>
+        <tr><th>Fecha</th><th>Día</th>${COLS_VENTA.map(([, t]) => `<th>${t}</th>`).join('')}<th class="num">Total ventas</th><th>Total sistema</th><th class="num">Neto vs. factura</th><th class="num">Según bancos</th></tr>
         ${filas.join('')}
       </table></div>
       <div class="panel" style="margin-top:14px;max-width:720px">
@@ -473,12 +483,13 @@
     if (!valida(tasaCierre())) errores.push('Falta la tasa de cierre en Bancos y efectivo');
     const dias = FM.diasDelMes();
     const diferencia = r2(dias.reduce((s, f) => s + totalDia(e.ventas[f]) - n(e.ventas[f]?.sistema), 0));
-    const ajustes = ajustesConfirmados(dias, e);
+    const { ajustes, sobrantes, presuntos } = conciliar(dias, e);
     const panel = $('#control');
     panel.style.background = errores.length ? '#fff0cf' : '#e4f1f7';
     panel.style.color = '#18334a';
     panel.textContent = (errores.length ? 'Cierre provisional · ' + errores.join(' · ') : 'Tasas y clasificación sin pendientes') +
-      ' · Ventas menos 7PoS $ ' + (fmt(diferencia) || '0,00') + (ajustes ? ' · Con ajustes confirmados $ ' + (fmt(r2(diferencia + ajustes)) || '0,00') : '') + ' · Días con 7PoS ' +
+      ' · Ventas menos 7PoS $ ' + (fmt(diferencia) || '0,00') + (ajustes ? ' · Con ajustes confirmados $ ' + (fmt(r2(diferencia + ajustes)) || '0,00') : '') +
+      (sobrantes || presuntos ? ' · Neto con sobrantes' + (presuntos ? ' (provisional)' : '') + ' $ ' + (fmt(r2(diferencia + ajustes + sobrantes + presuntos)) || '0,00') : '') + ' · Días con 7PoS ' +
       dias.filter(f => e.ventas[f]?.sistema != null).length + '/' + dias.length;
     $('#exportar').disabled = !!errores.length;
     $('#exportar').title = errores.join(' · ');
@@ -499,18 +510,19 @@
     {
       const h = new Hoja();
       h.set('A1', titulo); h.set('A3', 'VENTA DIARIA');
-      h.fila(4, ['FECHA', 'PUNTO DE VENTA', 'PAGO MOVIL', 'BOLIVARES EFECTIVO', 'BIOPAGO', 'DIVISAS', 'TOTAL VENTAS', 'TOTAL VENTAS SISTEMA', 'DIFERENCIA BRUTA', 'AJUSTE CONFIRMADO', 'SALDO VS FACTURA', 'SALDO CAJEROS REVISADO', 'NOTA']);
+      h.fila(4, ['FECHA', 'PUNTO DE VENTA', 'PAGO MOVIL', 'BOLIVARES EFECTIVO', 'BIOPAGO', 'DIVISAS', 'TOTAL VENTAS', 'TOTAL VENTAS SISTEMA', 'DIFERENCIA BRUTA', 'AJUSTE CONFIRMADO', 'SOBRANTE BANCARIO', 'AJUSTE PRESUNTO', 'NETO VS FACTURA SIN PRESUNTOS', 'NETO PROVISIONAL', 'SALDO CAJEROS REVISADO', 'NOTA']);
       let r = 5;
       for (const f of c.dias) {
         const v = e.ventas[f] || {};
         const a = revisionDia(v);
         h.fila(r, [{ fecha: f }, n(v.pdv) || null, n(v.pm) || null, n(v.efbs) || null, n(v.bio) || null, n(v.div) || null, { f: `SUM(B${r}:F${r})` }, n(v.sistema) || null, { f: `+G${r}-H${r}` },
-          a && !a.pendiente ? n(a.ajuste) : null, { f: `I${r}+J${r}` }, a?.saldo ?? null, a?.nota || ''],
+          a && !a.pendiente ? n(a.ajuste) : null, n(a?.sobrante), a?.pendiente ? n(a.ajuste) : null,
+          { f: `SUM(I${r}:K${r})` }, { f: `M${r}+L${r}` }, a?.saldo ?? null, a?.nota || ''],
           [null, BS, BS, BS, BS, BS, BS, BS, BS]);
         r++;
       }
       const T = r;
-      h.fila(T, ['TOTAL'].concat('BCDEFGHIJK'.split('').map((L) => ({ f: `SUM(${L}5:${L}${T - 1})` }))), [null, BS, BS, BS, BS, BS, BS, BS, BS]);
+      h.fila(T, ['TOTAL'].concat('BCDEFGHIJKLMN'.split('').map((L) => ({ f: `SUM(${L}5:${L}${T - 1})` }))), [null, BS, BS, BS, BS, BS, BS, BS, BS]);
       ref.ventas = `VENTAS!G${T}`;
       // Control de divisas
       let k = T + 2;
